@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bike Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg: #f4f5f7; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e3e6ea;
+          --green: #1f8a4c; --blue: #1d5fd1; --amber: #b7791f; --red: #c62828; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; background: var(--card); border-bottom: 1px solid var(--line); }
+  h1 { font-size: 20px; margin: 0; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .wide { grid-column: 1 / -1; }
+  .badge { font-weight: 700; padding: 6px 14px; border-radius: 999px; color: #fff; background: var(--muted); }
+  .DISARMED { background: var(--green); } .ARMED { background: var(--blue); }
+  .ALERT { background: var(--amber); } .STOLEN { background: var(--red); }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .stat .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .stat .value { font-size: 20px; font-weight: 600; margin-top: 4px; }
+  .banner { display: none; padding: 12px 16px; border-radius: 10px; font-weight: 600; color: #fff; }
+  .banner.show { display: block; }
+  #stolenBanner { background: var(--red); } #offlineBanner { background: var(--amber); }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+  button.danger { background: var(--red); color: #fff; border-color: var(--red); }
+  input[type=number] { width: 70px; font: inherit; padding: 7px; border: 1px solid var(--line); border-radius: 8px; }
+  #map { height: 360px; border-radius: 10px; }
+  .maphead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .sim { font-size: 12px; font-weight: 700; color: var(--amber); border: 1px solid var(--amber); padding: 2px 8px; border-radius: 6px; display: none; }
+  .events { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; }
+  .events li { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; display: flex; gap: 10px; }
+  .events .time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .events .alert { color: var(--red); font-weight: 600; } .events .warning { color: var(--amber); }
+  #msg { color: var(--muted); font-size: 14px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Anti-Theft Bike Tracker</h1>
+  <span id="state" class="badge">…</span>
+</header>
+
+<main>
+  <div id="stolenBanner" class="banner wide">BIKE REPORTED STOLEN: tracking its position below</div>
+  <div id="offlineBanner" class="banner wide">Tracker is not responding while locked</div>
+
+  <section class="card wide">
+    <div class="stats">
+      <div class="stat"><div class="label">Battery</div><div class="value" id="battery">–</div></div>
+      <div class="stat"><div class="label">Gateway signal</div><div class="value" id="rssi">–</div></div>
+      <div class="stat"><div class="label">Last message</div><div class="value" id="seen">–</div></div>
+      <div class="stat"><div class="label">Pending commands</div><div class="value" id="pending">–</div></div>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>Control</h2>
+    <div class="buttons">
+      <button class="primary" onclick="send('arm')">Lock (arm)</button>
+      <button onclick="send('disarm')">Unlock (disarm)</button>
+      <button class="danger" onclick="send('stolen_mode')">Report stolen</button>
+      <button onclick="send('normal_mode')">Normal mode</button>
+      <span style="margin-left:12px">Lock distance</span>
+      <input id="distance" type="number" min="1" max="50" value="5"> m
+      <button onclick="send('set_distance', Number(document.getElementById('distance').value))">Set</button>
+      <span id="msg"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="maphead"><h2 style="margin:0">Location</h2><span id="sim" class="sim">SIMULATED</span></div>
+    <div id="map"></div>
+    <div id="posText" style="margin-top:8px;color:var(--muted);font-size:14px">No position yet</div>
+  </section>
+
+  <section class="card">
+    <h2>Events</h2>
+    <ul id="events" class="events"><li>No events yet</li></ul>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  // Map needs internet
+  let map = null, marker = null, route = null, centered = false;
+  if (window.L) {
+    map = L.map("map").setView([45.4972, -73.5788], 15);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+    marker = L.circleMarker([45.4972, -73.5788],
+      { radius: 9, color: "#fff", weight: 3, fillColor: "#1d5fd1", fillOpacity: 1 });
+    route = L.polyline([], { color: "#c62828", weight: 4 }).addTo(map);
+  } else {
+    document.getElementById("map").innerHTML =
+      '<p style="padding:16px;color:#6b7280">Map unavailable (no internet connection). Coordinates are shown below.</p>';
+  }
+
+  function ago(seconds) {
+    if (seconds < 60) return Math.round(seconds) + " s ago";
+    if (seconds < 3600) return Math.round(seconds / 60) + " min ago";
+    return Math.round(seconds / 3600) + " h ago";
+  }
+
+  function clock(t) {
+    return new Date(t * 1000).toLocaleTimeString();
+  }
+
+  function render(s) {
+    const state = s.stolen ? "STOLEN" : (s.state || "UNKNOWN");
+    const badge = document.getElementById("state");
+    badge.textContent = state;
+    badge.className = "badge " + state;
+
+    document.getElementById("stolenBanner").classList.toggle("show", s.stolen);
+    document.getElementById("offlineBanner").classList.toggle("show", s.offline);
+
+    document.getElementById("battery").textContent =
+      s.battery_mv && s.battery_mv > 2500 ? (s.battery_mv / 1000).toFixed(2) + " V" : "not measured";
+    document.getElementById("rssi").textContent = s.rssi != null ? s.rssi + " dBm" : "–";
+    document.getElementById("seen").textContent =
+      s.last_seen ? ago(s.server_time - s.last_seen) : "never";
+    document.getElementById("pending").textContent =
+      s.pending_commands.length ? s.pending_commands.join(", ") : "none";
+
+    const p = s.position;
+    document.getElementById("sim").style.display = p && p.simulated ? "inline-block" : "none";
+    if (p) {
+      document.getElementById("posText").textContent =
+        p.lat.toFixed(6) + ", " + p.lon.toFixed(6) +
+        (p.simulated ? " (simulated)" : " (" + p.satellites + " satellites)");
+    }
+    if (map) {
+      if (p) {
+        marker.setLatLng([p.lat, p.lon]).addTo(map);
+        if (!centered) { map.setView([p.lat, p.lon], 16); centered = true; }
+      }
+      route.setLatLngs(s.route.map(r => [r.lat, r.lon]));
+      if (s.stolen && s.route.length > 1) map.fitBounds(route.getBounds(), { maxZoom: 17, padding: [30, 30] });
+    }
+
+    const list = document.getElementById("events");
+    list.innerHTML = "";
+    if (!s.events.length) list.innerHTML = "<li>No events yet</li>";
+    for (const e of s.events) {
+      const li = document.createElement("li");
+      const time = document.createElement("span");
+      time.className = "time";
+      time.textContent = clock(e.t);
+      const text = document.createElement("span");
+      text.className = e.level;
+      text.textContent = e.text;
+      li.append(time, text);
+      list.append(li);
+    }
+  }
+
+  async function refresh() {
+    try {
+      const r = await fetch("/api/status");
+      if (r.ok) render(await r.json());
+    } catch (e) {
+      document.getElementById("msg").textContent = "Server not reachable";
+    }
+  }
+
+  async function send(command, value) {
+    const msg = document.getElementById("msg");
+    const body = { command };
+    if (value !== undefined) body.value = value;
+    const r = await fetch("/api/command", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await r.json();
+    msg.textContent = r.ok
+      ? "Sent \"" + command + "\". The tracker picks it up after its next message."
+      : "Error: " + data.error;
+    refresh();
+  }
+
+  refresh();
+  setInterval(refresh, 3000);
+</script>
+</body>
+</html>
