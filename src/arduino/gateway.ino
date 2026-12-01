@@ -5,19 +5,20 @@
 #include <Wire.h>
 #include <Adafruit_SSD1306.h>
 
-#define HOTSPOT 1
+#define HOTSPOT 0  // 1 = phone hotspot
 
 #if HOTSPOT
 const char* WIFI_SSID  = "...";
 const char* WIFI_PASS  = "...";
-const char* SERVER_URL = "http://172.20.10.4:5000";
+const char* SERVER_URL = "http://<IP>:5000";
 #else
 const char* WIFI_SSID  = "...";
 const char* WIFI_PASS  = "...";
-const char* SERVER_URL = "http://<IP>:5000";
+const char* SERVER_URL = "...";
 #endif
 
-const char* API_KEY    = "awimbawe";
+// Must match the server
+const char* API_KEY    = "...";
 const uint16_t TRACKER_ID = 1;
 
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
@@ -49,7 +50,7 @@ int fromHex(const String& hex, uint8_t* out, int maxLen) {
   return n;
 }
 
-// Server replies {"downlink": "<hex>"} or {"downlink": null}
+// Get the command from the server reply
 void readDownlink(const String& body) {
   downlinkLen = 0;
   int key = body.indexOf("\"downlink\"");
@@ -61,6 +62,7 @@ void readDownlink(const String& body) {
   downlinkLen = fromHex(body.substring(i + 1, end), downlink, sizeof(downlink));
 }
 
+// Forward a tracker packet to the server
 void postUplink(const uint8_t* data, int len, int rssi) {
   HTTPClient http;
   http.begin(String(SERVER_URL) + "/api/uplink");
@@ -74,6 +76,7 @@ void postUplink(const uint8_t* data, int len, int rssi) {
   http.end();
 }
 
+// Ask the server for a pending command
 void pollServer() {
   HTTPClient http;
   http.begin(String(SERVER_URL) + "/api/downlink?device=" + String(TRACKER_ID));
@@ -85,9 +88,10 @@ void pollServer() {
   http.end();
 }
 
+// Send the command to the tracker
 void sendDownlink() {
   if (downlinkLen == 0) return;
-  delay(150);
+  delay(150);  // let the tracker switch to receive
   LoRa.beginPacket();
   LoRa.write(downlink, downlinkLen);
   LoRa.endPacket();
@@ -110,9 +114,11 @@ void drawStatus() {
 void setup() {
   Serial.begin(115200);
 
+  // OLED
   Wire.begin(21, 22);
   display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
 
+  // LoRa (same settings as the tracker)
   SPI.begin(5, 19, 27, 18);
   LoRa.setPins(18, 14, 26);
   if (!LoRa.begin(915E6)) {
@@ -148,6 +154,7 @@ void loop() {
     uint8_t type = packet[1];
     uint16_t device = packet[2] | (packet[3] << 8);
     Serial.printf("LoRa heard: %d bytes, type 0x%02X, device %u, RSSI %d\n", len, type, device, lastRssi);
+    // Only forward packets from our tracker
     if (len >= 17 && type < 0x80 && device == TRACKER_ID) {
       packetsReceived++;
       Serial.printf("Packet from tracker, %d bytes, RSSI %d\n", len, lastRssi);
@@ -156,6 +163,7 @@ void loop() {
     }
   }
 
+  // Check for commands every 3 s
   if (online && millis() - lastPoll > 3000) {
     pollServer();
     lastPoll = millis();

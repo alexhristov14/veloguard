@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import os
 import struct
 import threading
 import time
@@ -9,10 +10,21 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_file
 
-# Settings (must match tracker and gateway)
-HMAC_KEY = bytes.fromhex("00112233445566778899aabbccddeeff")
-GATEWAY_API_KEY = "awimbawe"
-DASHBOARD_PASSWORD = "root"
+# Secrets from env vars (keys must match tracker and gateway)
+def required_env(name):
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(f"Set the {name} environment variable")
+    return value
+
+
+try:
+    HMAC_KEY = bytes.fromhex(required_env("HMAC_KEY"))
+except ValueError:
+    raise SystemExit("HMAC_KEY must be hex, e.g. 00112233445566778899aabbccddeeff")
+GATEWAY_API_KEY = required_env("GATEWAY_API_KEY")
+DASHBOARD_USER = os.environ.get("DASHBOARD_USER", "admin")
+DASHBOARD_PASSWORD = required_env("DASHBOARD_PASSWORD")
 
 STATE_FILE = Path(__file__).with_name("state.json")
 DASHBOARD_FILE = Path(__file__).with_name("dashboard.html")
@@ -242,14 +254,20 @@ def decide(msg_type, now):
 
 # Auth
 def gateway_ok():
-    return hmac.compare_digest(request.headers.get("X-Api-Key", ""), GATEWAY_API_KEY)
+    return same(request.headers.get("X-Api-Key"), GATEWAY_API_KEY)
+
+
+def same(given, expected):
+    return hmac.compare_digest((given or "").encode(), expected.encode())
 
 
 def require_login(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
         auth = request.authorization
-        if not auth or not hmac.compare_digest(auth.password or "", DASHBOARD_PASSWORD):
+        if not auth or not (
+            same(auth.username, DASHBOARD_USER) and same(auth.password, DASHBOARD_PASSWORD)
+        ):
             return Response(
                 "Login required",
                 401,
