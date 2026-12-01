@@ -15,9 +15,9 @@ variable "port" {
 }
 
 variable "allowed_cidrs" {
-  description = "Who can reach the server"
+  description = "Who can reach the server (set your IP in terraform.tfvars)"
   type        = list(string)
-  default     = ["0.0.0.0/32"]
+  default     = ["0.0.0.0/0"]
 }
 
 variable "dashboard_user" {
