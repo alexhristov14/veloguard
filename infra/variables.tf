@@ -53,3 +53,14 @@ variable "hmac_key" {
     error_message = "hmac_key must be hex, e.g. 00112233445566778899aabbccddeeff."
   }
 }
+
+variable "enc_key" {
+  description = "AES-128 encryption key as hex (ENC_KEY in tracker.ino)"
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{32}$", var.enc_key))
+    error_message = "enc_key must be exactly 32 hex characters (16 bytes), e.g. 00112233445566778899aabbccddeeff."
+  }
+}

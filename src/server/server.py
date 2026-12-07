@@ -8,9 +8,10 @@ import time
 from functools import wraps
 from pathlib import Path
 
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from flask import Flask, Response, jsonify, request, send_file
 
-# Secrets from env vars (keys must match tracker and gateway)
+
 def required_env(name):
     value = os.environ.get(name)
     if not value:
@@ -22,6 +23,12 @@ try:
     HMAC_KEY = bytes.fromhex(required_env("HMAC_KEY"))
 except ValueError:
     raise SystemExit("HMAC_KEY must be hex, e.g. 00112233445566778899aabbccddeeff")
+try:
+    ENC_KEY = bytes.fromhex(required_env("ENC_KEY"))  # AES key, separate from HMAC_KEY
+except ValueError:
+    raise SystemExit("ENC_KEY must be hex (32 characters)")
+if len(ENC_KEY) != 16:
+    raise SystemExit("ENC_KEY must be 16 bytes (32 hex characters)")
 GATEWAY_API_KEY = required_env("GATEWAY_API_KEY")
 DASHBOARD_USER = os.environ.get("DASHBOARD_USER", "admin")
 DASHBOARD_PASSWORD = required_env("DASHBOARD_PASSWORD")
@@ -39,7 +46,8 @@ LOW_BATTERY_MV = 3400
 MAX_EVENTS = 50
 MAX_ROUTE_POINTS = 500
 
-# Packet: ver | type | device | counter | len | payload | hmac
+# Packet: ver | type | device | counter | len | payload (AES-CTR) | hmac
+# Encrypt-then-MAC: the HMAC covers the header + encrypted payload
 HEADER = struct.Struct("<BBHIB")
 PAYLOAD = struct.Struct("<BHiiBI")  # state, battery, lat, lon, sats, ack
 MAC_LEN = 8
@@ -113,7 +121,16 @@ def parse(raw):
     return msg_type, device, counter, raw[HEADER.size : -MAC_LEN]
 
 
+# AES-128-CTR, same call encrypts and decrypts.
+# Nonce = direction (0 up, 1 down) | device | counter | 9 zero bytes
+def aes_ctr(direction, device, counter, data):
+    nonce = struct.pack("<BHI", direction, device, counter) + bytes(9)
+    cipher = Cipher(algorithms.AES(ENC_KEY), modes.CTR(nonce)).encryptor()
+    return cipher.update(data) + cipher.finalize()
+
+
 def build(msg_type, device, counter, payload=b""):
+    payload = aes_ctr(1, device, counter, payload)  # encrypt, then sign
     body = HEADER.pack(1, msg_type, device, counter, len(payload)) + payload
     return body + sign(body)
 
@@ -266,7 +283,8 @@ def require_login(view):
     def wrapper(*args, **kwargs):
         auth = request.authorization
         if not auth or not (
-            same(auth.username, DASHBOARD_USER) and same(auth.password, DASHBOARD_PASSWORD)
+            same(auth.username, DASHBOARD_USER)
+            and same(auth.password, DASHBOARD_PASSWORD)
         ):
             return Response(
                 "Login required",
@@ -301,6 +319,9 @@ def uplink():
         tracker["last_seen"] = now
         tracker["rssi"] = body.get("rssi")
 
+        payload = aes_ctr(
+            0, device, counter, payload
+        )  # decrypt after HMAC + replay check
         if len(payload) == PAYLOAD.size:
             state, battery, lat, lon, sats, ack = PAYLOAD.unpack(payload)
             tracker["state"] = STATES.get(state)

@@ -124,6 +124,7 @@ data "cloudinit_config" "server" {
               DASHBOARD_PASSWORD=${jsonencode(var.dashboard_password)}
               GATEWAY_API_KEY=${jsonencode(var.gateway_api_key)}
               HMAC_KEY=${jsonencode(var.hmac_key)}
+              ENC_KEY=${jsonencode(var.enc_key)}
             EOT
           },
         ]
